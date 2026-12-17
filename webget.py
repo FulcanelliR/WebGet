@@ -621,6 +621,7 @@ OUTPUT_NAMES = {
     "no_http_response": "no_http_response.txt",
     "targets_expanded": "targets_expanded.txt",
     "out_of_scope": "out-of-scope.txt",
+    "probe_list": "probe_list.txt",
 }
 def _looks_like_ips(path, sample=20):
     hits = seen = 0
@@ -753,11 +754,22 @@ def run_pipeline(ns):
     # Held-back names, deduped, in one place (unresolved.txt): names whose lookup
     # SUCCEEDED but returned no A record, plus names that resolved only outside
     # scope. out-of-scope names additionally get their IPs in out-of-scope.txt.
-    held_back = sorted(set(unresolved_fqdns) | {n for n, _ in out_of_scope})
+    # W1: also fold in the correlation-stage unmatched subs (counted above but
+    # previously written nowhere). Dedup out-of-scope by name; first IPs win.
+    oos_by_name = {}
+    for name, recs in out_of_scope:
+        oos_by_name.setdefault(name, list(recs))
+    corr_unresolved = []
+    for kind, name, recs in unmatched:
+        if kind == "out-of-scope":
+            oos_by_name.setdefault(name, list(recs))
+        else:
+            corr_unresolved.append(name)
+    held_back = sorted(set(unresolved_fqdns) | set(corr_unresolved) | set(oos_by_name))
     write_lines(out("unresolved"), held_back)
     with open(out("out_of_scope"), "w") as fh:
-        for name, recs in out_of_scope:
-            fh.write(f"{name}\t{','.join(recs)}\n")
+        for name in sorted(oos_by_name):
+            fh.write(f"{name}\t{','.join(oos_by_name[name])}\n")
     # Names whose lookup FAILED (timeout/error) - unknown, not absent. Recorded
     # separately so a transient resolver hiccup is visible and retryable, never
     # silently asserted as out-of-scope/unresolved.
@@ -786,43 +798,42 @@ def run_pipeline(ns):
         return
     # ---- httpx probing (sole author of urls.txt) ----
     explicit = getattr(ns, "httpx_bin", None)
-    if ns.json_in:
+    # Only names that passed the in-scope gate may be touched on the network.
+    # fqdns.txt stays the full audit list; probe_list.txt is the exact set probed.
+    probe_list = out("probe_list")
+    write_lines(probe_list, sorted(in_scope_fqdns))
+    if not in_scope_fqdns and not ns.json_in:
+        results, source = [], "skipped (no in-scope names to probe)"
+    elif ns.json_in:
         results = parse_httpx_json(ns.json_in)
         source = f"captured json ({ns.json_in})"
     else:
         binary = resolve_httpx_bin(explicit)
         if binary:
             try:
-                results = probe_with_httpx(out("fqdns"), ns.ports, ns.threads,
+                results = probe_with_httpx(probe_list, ns.ports, ns.threads,
                                            ns.timeout, ns.retries, ns.rate, binary)
                 source = binary
             except RuntimeError as e:
                 print(f"httpx error: {e}\nfalling back to socket prober", file=sys.stderr)
-                results = probe_with_sockets(in_scope_fqdns or fqdns, ns.threads)
+                results = probe_with_sockets(in_scope_fqdns, ns.threads)
                 source = "socket-fallback"
         else:
             print("no real ProjectDiscovery (Go) httpx found. Looked for "
                   "~/go/bin/httpx, then a verified 'httpx' on PATH, then "
                   "httpx-toolkit. Pass --httpx-bin <path> to point at your Go "
                   "build. Using socket fallback for this run.", file=sys.stderr)
-            results = probe_with_sockets(in_scope_fqdns or fqdns, ns.threads)
+            results = probe_with_sockets(in_scope_fqdns, ns.threads)
             source = "socket-fallback"
     enrich = split_enrichment(results)
-    # httpx ran against the full fqdns.txt, which still contains names the scope
-    # gate rejected. Keep only findings whose host is in the in-scope set. Match
-    # on canonical host (www-insensitive), the same key the gate uses.
+    # Keep only findings whose host is in the in-scope set, matched on canonical
+    # host (www-insensitive), the same key the gate uses. This applies to every
+    # output, including 403.txt: a name that drifted out of scope is never emitted.
     scope_hosts = {canon_host(n) for n in in_scope_fqdns}
     def in_scope_url(u):
         return canon_host(url_parts(u)[1]) in scope_hosts
-    # A 403 is PROOF the host answered httpx. 403.txt is gated on the probed
-    # universe (everything in fqdns.txt is correlation-anchored to targets, so a
-    # 403 there is in-scope by construction), not the re-resolution gate which
-    # can drop a real host on DNS drift.
-    probed_hosts = {canon_host(n) for n in fqdns}
-    def in_probed_universe(u):
-        return canon_host(url_parts(u)[1]) in probed_hosts
     extra_in_scope = [u for u in enrich["extra_urls"] if in_scope_url(u)]
-    forbidden_in_scope = [u for u in enrich["forbidden_urls"] if in_probed_universe(u)]
+    forbidden_in_scope = [u for u in enrich["forbidden_urls"] if in_scope_url(u)]
     redirects_in_scope = [(u, note) for (u, note) in enrich["redirects"] if in_scope_url(u)]
     # urls.txt = the schemes httpx actually confirmed (live findings + 403 origins).
     # No speculative URLs. Every line is a URL that answered.
