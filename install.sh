@@ -111,9 +111,9 @@ echo
 echo "=== checking Python ==="
 if command -v python3 >/dev/null 2>&1; then
   PYV="$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])')"
-  ok "python3 found: $PYV (WebGet needs 3.6+; no pip packages required)"
+  ok "python3 found: $PYV (WebGet needs 3.7+; no pip packages required)"
 else
-  err "python3 not found. Install Python 3.6 or newer."
+  err "python3 not found. Install Python 3.7 or newer."
 fi
 
 echo

@@ -55,7 +55,7 @@ dependencies:
 | `host` | DNS lookups | (same package as dig) |
 | **httpx** (Go) | HTTP probing | `go install github.com/projectdiscovery/httpx/cmd/httpx@latest` |
 
-Python 3.6+ is required. No `pip install` step — there are no Python packages to
+Python 3.7+ is required. No `pip install` step — there are no Python packages to
 install.
 
 ### The httpx gotcha (read this)
@@ -119,7 +119,8 @@ All written into `-O`:
 | `403.txt` | URLs that answered 403 (kept — a 403 means something's there). |
 | `redirects.txt` | In-scope origins that redirect off-host (origin stays live; target logged). |
 | `results.tsv` | IP-keyed table of every PTR name and matched subdomain. |
-| `fqdns.txt` | Every in-scope FQDN found (what gets probed). |
+| `fqdns.txt` | Every FQDN found from PTR and subfinder matches, before the scope gate (full audit list). |
+| `probe_list.txt` | The in-scope FQDNs handed to httpx. Only these names are probed. |
 | `no_http_response.txt` | In scope and resolved, but nothing answered on any probed port. |
 | `unresolved.txt` | Lookup succeeded but returned no A record, or resolved only out of scope. |
 | `lookup_failed.txt` | Lookup **timed out / errored** — unknown, not absent. **Retry these.** |
